@@ -1,0 +1,28 @@
+# Environments & secrets
+.env
+backend/.env
+**/.env
+**/.env.local
+!.env.example
+!backend/.env.example
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/next-env.d.ts
+
+# Runtime database & PID tracking
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/run_pids.json
+
+# OS files
+.DS_Store
+Thumbs.db
