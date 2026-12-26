@@ -1,8 +1,35 @@
-export const API_BASE = (
-  process.env.NEXT_PUBLIC_API_BASE_URL !== undefined
-    ? process.env.NEXT_PUBLIC_API_BASE_URL
-    : ""
-).replace(/\/+$/, "");
+const RENDER_BACKEND_URL = "https://twiggy-genie-jy7g.onrender.com";
+
+function isLocalhostUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url.trim());
+}
+
+export function resolveApiBase(): string {
+  const configured = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
+
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname.toLowerCase();
+    const onLocalhost = host === "localhost" || host === "127.0.0.1";
+
+    // Never allow a deployed browser origin to call the visitor's localhost.
+    if (!onLocalhost) {
+      if (configured && !isLocalhostUrl(configured)) {
+        return configured;
+      }
+      if (host.endsWith(".onrender.com")) {
+        return RENDER_BACKEND_URL;
+      }
+      if (host.endsWith(".vercel.app")) {
+        return "";
+      }
+      return configured && !isLocalhostUrl(configured) ? configured : RENDER_BACKEND_URL;
+    }
+  }
+
+  return configured;
+}
+
+export const API_BASE = resolveApiBase();
 
 export const TOKEN_STORAGE_KEY = "twiggy_genie_token";
 
@@ -161,6 +188,20 @@ export interface AIStatus {
   mcp_endpoint: string;
 }
 
+export interface HealthResponse {
+  status: string;
+  app: string;
+  version: string;
+  database: {
+    restaurants: number;
+    dishes: number;
+    imported: boolean;
+  };
+  mcp_endpoint: string;
+  mcp_mounted?: boolean;
+  ai: Omit<AIStatus, "mcp_endpoint">;
+}
+
 export function getStoredToken(): string | null {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(TOKEN_STORAGE_KEY);
@@ -198,7 +239,8 @@ export async function apiFetch<T>(
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
+  const base = resolveApiBase();
+  const res = await fetch(`${base}${path}`, {
     ...options,
     headers,
   });

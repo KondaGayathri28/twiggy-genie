@@ -1,4 +1,11 @@
 ﻿/** @type {import('next').NextConfig} */
+const isRender = Boolean(
+  process.env.RENDER ||
+    process.env.RENDER_EXTERNAL_URL ||
+    process.env.RENDER_SERVICE_ID ||
+    process.env.RENDER_SERVICE_NAME
+);
+
 const nextConfig = {
   reactStrictMode: true,
   env: {
@@ -8,11 +15,12 @@ const nextConfig = {
     // 3. Deployed Render backend when building on Render
     // 4. Local FastAPI backend during local dev / RUN.bat
     NEXT_PUBLIC_API_BASE_URL:
-      process.env.NEXT_PUBLIC_API_BASE_URL !== undefined
-        ? process.env.NEXT_PUBLIC_API_BASE_URL
+      process.env.NEXT_PUBLIC_API_BASE_URL &&
+      process.env.NEXT_PUBLIC_API_BASE_URL.trim() !== ""
+        ? process.env.NEXT_PUBLIC_API_BASE_URL.trim().replace(/\/+$/, "")
         : process.env.VERCEL
         ? ""
-        : process.env.RENDER
+        : isRender
         ? "https://twiggy-genie-jy7g.onrender.com"
         : "http://localhost:8000",
   },

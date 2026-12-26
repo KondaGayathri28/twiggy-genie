@@ -13,7 +13,7 @@ import {
   ShoppingCart,
   Star,
 } from "lucide-react";
-import { AIStatus, apiFetch, formatINR, Restaurant } from "@/lib/api";
+import { AIStatus, apiFetch, formatINR, HealthResponse, Restaurant } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
 interface Metadata {
@@ -28,11 +28,18 @@ export default function DashboardPage() {
   const { user, cartCount } = useAuth();
   const [meta, setMeta] = useState<Metadata | null>(null);
   const [aiStatus, setAiStatus] = useState<AIStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState(true);
+  const [mcpEndpoint, setMcpEndpoint] = useState<string | null>(null);
   const [topRestaurants, setTopRestaurants] = useState<Restaurant[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([
+    let cancelled = false;
+    setStatusLoading(true);
+    setError(null);
+
+    Promise.allSettled([
+      apiFetch<HealthResponse>("/health"),
       apiFetch<Metadata>("/api/metadata"),
       apiFetch<AIStatus>("/api/chat/status"),
       apiFetch<{ restaurants: Restaurant[] }>(
@@ -40,13 +47,58 @@ export default function DashboardPage() {
           user?.default_city ? `&city=${encodeURIComponent(user.default_city)}` : ""
         }`
       ),
-    ])
-      .then(([m, ai, r]) => {
-        setMeta(m);
-        setAiStatus(ai);
-        setTopRestaurants(r.restaurants);
-      })
-      .catch((err) => setError(err.message));
+    ]).then(([healthRes, metaRes, aiRes, restRes]) => {
+      if (cancelled) return;
+
+      const errors: string[] = [];
+      const health = healthRes.status === "fulfilled" ? healthRes.value : null;
+
+      if (metaRes.status === "fulfilled") {
+        setMeta(metaRes.value);
+      } else if (health) {
+        setMeta({
+          cities: [],
+          cuisines: [],
+          total_restaurants: health.database.restaurants,
+          open_restaurants: health.database.restaurants,
+          total_dishes: health.database.dishes,
+        });
+      } else {
+        errors.push(metaRes.reason?.message || "Failed to load metadata");
+      }
+
+      if (aiRes.status === "fulfilled") {
+        setAiStatus(aiRes.value);
+        setMcpEndpoint(aiRes.value.mcp_endpoint || health?.mcp_endpoint || null);
+      } else if (health?.ai) {
+        setAiStatus({
+          ...health.ai,
+          mcp_endpoint: health.mcp_endpoint,
+        });
+        setMcpEndpoint(health.mcp_endpoint || null);
+      } else {
+        setAiStatus(null);
+        setMcpEndpoint(health?.mcp_endpoint || null);
+        errors.push(aiRes.reason?.message || "Failed to load AI status");
+      }
+
+      if (restRes.status === "fulfilled") {
+        setTopRestaurants(restRes.value.restaurants);
+      } else {
+        errors.push(restRes.reason?.message || "Failed to load restaurants");
+      }
+
+      if (errors.length > 0 && !health && metaRes.status === "rejected" && restRes.status === "rejected") {
+        setError(errors[0]);
+      } else if (errors.length > 0 && restRes.status === "rejected") {
+        setError(errors[0]);
+      }
+      setStatusLoading(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [user?.default_city]);
 
   const prompts = [
@@ -125,23 +177,31 @@ export default function DashboardPage() {
         <div className="card p-5 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase text-gray-500">AI Provider Status</span>
-            {aiStatus?.status === "ready" || (aiStatus?.configured && aiStatus?.key_valid === true) ? (
+            {statusLoading ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
+                Checking...
+              </span>
+            ) : !aiStatus ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">
+                <AlertTriangle className="h-3 w-3" /> Unavailable
+              </span>
+            ) : aiStatus.status === "ready" || (aiStatus.configured && aiStatus.key_valid !== false) ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">
                 <CheckCircle2 className="h-3 w-3" /> Ready
               </span>
-            ) : aiStatus?.status === "invalid_key" ? (
+            ) : aiStatus.status === "invalid_key" ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">
                 <AlertTriangle className="h-3 w-3" /> Invalid Key
               </span>
-            ) : aiStatus?.status === "model_not_found" ? (
+            ) : aiStatus.status === "model_not_found" ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">
                 <AlertTriangle className="h-3 w-3" /> Model Error
               </span>
-            ) : aiStatus?.status === "quota_exceeded" ? (
+            ) : aiStatus.status === "quota_exceeded" ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
                 <AlertTriangle className="h-3 w-3" /> Quota Exceeded
               </span>
-            ) : aiStatus?.status === "unreachable" ? (
+            ) : aiStatus.status === "unreachable" ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
                 <AlertTriangle className="h-3 w-3" /> Unreachable
               </span>
@@ -152,9 +212,13 @@ export default function DashboardPage() {
             )}
           </div>
           <p className="text-sm font-medium text-gray-900">
-            {aiStatus?.configured
+            {statusLoading
+              ? "Checking backend health..."
+              : !aiStatus
+              ? "Could not reach backend status endpoint"
+              : aiStatus.configured
               ? `${aiStatus.provider?.toUpperCase()} (${aiStatus.model})`
-              : "Configure GEMINI_API_KEY in backend/.env"}
+              : `Configure GEMINI_API_KEY in ${aiStatus.env_file || "backend environment variables"}`}
           </p>
           {aiStatus?.message && aiStatus.status !== "ready" && (
             <p
@@ -168,7 +232,10 @@ export default function DashboardPage() {
             </p>
           )}
           <p className="text-xs text-gray-500">
-            MCP Endpoint: <code>{aiStatus?.mcp_endpoint || "Connecting..."}</code>
+            MCP Endpoint:{" "}
+            <code>
+              {mcpEndpoint || (statusLoading ? "Connecting..." : "Unavailable")}
+            </code>
           </p>
         </div>
 
@@ -234,7 +301,7 @@ export default function DashboardPage() {
             <h2 className="text-lg font-bold text-gray-900">
               {user?.default_city ? `Open Restaurants in ${user.default_city}` : "Top Open Restaurants"}
             </h2>
-            <p className="text-xs text-gray-500">Directly queried from the imported SQLite dataset</p>
+            <p className="text-xs text-gray-500">Directly queried from the backend database</p>
           </div>
           <Link href="/restaurants" className="text-sm font-medium text-brand-600 hover:underline">
             View all &rarr;

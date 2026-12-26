@@ -12,7 +12,7 @@ import {
   User as UserIcon,
   Wrench,
 } from "lucide-react";
-import { AIStatus, apiFetch } from "@/lib/api";
+import { AIStatus, apiFetch, HealthResponse } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
 interface ToolCallLog {
@@ -33,6 +33,7 @@ function ChatInner() {
   const { user, loading, refreshCartCount } = useAuth();
   const searchParams = useSearchParams();
   const [aiStatus, setAiStatus] = useState<AIStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState(true);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -41,9 +42,28 @@ function ChatInner() {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    let cancelled = false;
     apiFetch<AIStatus>("/api/chat/status")
-      .then(setAiStatus)
-      .catch(() => {});
+      .then((st) => {
+        if (!cancelled) setAiStatus(st);
+      })
+      .catch(() =>
+        apiFetch<HealthResponse>("/health")
+          .then((h) => {
+            if (!cancelled && h.ai) {
+              setAiStatus({ ...h.ai, mcp_endpoint: h.mcp_endpoint });
+            }
+          })
+          .catch(() => {
+            if (!cancelled) setAiStatus(null);
+          })
+      )
+      .finally(() => {
+        if (!cancelled) setStatusLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -157,27 +177,36 @@ function ChatInner() {
         </div>
 
         <div className="flex items-center gap-2">
-          {aiStatus?.status === "ready" || (aiStatus?.configured && aiStatus?.key_valid === true) ? (
+          {statusLoading ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700">
+              Checking AI...
+            </span>
+          ) : !aiStatus ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-3 py-1 text-xs font-medium text-red-800">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              Backend Unavailable
+            </span>
+          ) : aiStatus.status === "ready" || (aiStatus.configured && aiStatus.key_valid !== false) ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-3 py-1 text-xs font-medium text-green-800">
               <CheckCircle2 className="h-3.5 w-3.5" />
               {aiStatus.provider?.toUpperCase()} &middot; {aiStatus.model}
             </span>
-          ) : aiStatus?.status === "invalid_key" ? (
+          ) : aiStatus.status === "invalid_key" ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-3 py-1 text-xs font-medium text-red-800">
               <AlertTriangle className="h-3.5 w-3.5" />
               Invalid GEMINI_API_KEY
             </span>
-          ) : aiStatus?.status === "model_not_found" ? (
+          ) : aiStatus.status === "model_not_found" ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-3 py-1 text-xs font-medium text-red-800">
               <AlertTriangle className="h-3.5 w-3.5" />
               Gemini Model Not Found
             </span>
-          ) : aiStatus?.status === "quota_exceeded" ? (
+          ) : aiStatus.status === "quota_exceeded" ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-800">
               <AlertTriangle className="h-3.5 w-3.5" />
               Gemini Quota Exceeded
             </span>
-          ) : aiStatus?.status === "unreachable" ? (
+          ) : aiStatus.status === "unreachable" ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-800">
               <AlertTriangle className="h-3.5 w-3.5" />
               Gemini API Unreachable
@@ -202,15 +231,22 @@ function ChatInner() {
         </div>
       </div>
 
-      {!aiStatus?.configured && (
+      {!statusLoading && aiStatus && !aiStatus.configured && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 space-y-1">
           <div className="font-semibold">AI configuration required for live LLM tool calling</div>
           <p>
-            Set <code>GEMINI_API_KEY</code> in <code>backend/.env</code> (copy from{" "}
-            <code>backend/.env.example</code>) and restart Twiggy Genie. Never put API keys in
-            frontend files. No fake chatbot responses are generated; ordinary browsing, cart,
-            preview, and ordering continue to work normally.
+            {aiStatus.message ||
+              `Set GEMINI_API_KEY in ${aiStatus.env_file || "backend environment variables"} and restart the backend service.`}{" "}
+            Never put API keys in frontend files. No fake chatbot responses are generated; ordinary
+            browsing, cart, preview, and ordering continue to work normally.
           </p>
+        </div>
+      )}
+
+      {!statusLoading && !aiStatus && (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-900 space-y-1">
+          <div className="font-semibold">Unable to reach backend AI status endpoint</div>
+          <p>Check that the backend service is running and reachable from this frontend origin.</p>
         </div>
       )}
 
