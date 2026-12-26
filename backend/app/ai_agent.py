@@ -377,11 +377,12 @@ async def run_genie_chat(
 
     settings = load_backend_ai_settings()
     ai_status = get_ai_status()
+    source_label = ai_status.get("env_file", "backend/.env")
     if not ai_status["configured"]:
         reply = (
-            "AI assistant configuration required: GEMINI_API_KEY is not set in backend/.env. "
+            f"AI assistant configuration required: GEMINI_API_KEY is not set in {source_label}. "
             "Twiggy Genie does not generate fake chatbot responses. "
-            "Add GEMINI_API_KEY=<your-key> to backend/.env (see backend/.env.example) and restart via STOP.bat / RUN.bat. "
+            f"Add GEMINI_API_KEY to {source_label} and restart the backend service. "
             "In the meantime, restaurant search, menus, cart, order preview, ordering, and tracking work normally."
         )
         latency_ms = (time.perf_counter() - start) * 1000.0
@@ -454,9 +455,13 @@ async def run_genie_chat(
         else:
             error_code = "mcp_or_network_error"
             result_status = "error"
+            safe_exc = str(exc)
+            for _secret in (settings.get("gemini_api_key"), settings.get("openai_api_key")):
+                if _secret:
+                    safe_exc = safe_exc.replace(_secret, "[REDACTED]")
             reply = (
-                f"Unable to complete Genie AI request via MCP ({MCP_URL}): {type(exc).__name__}: {exc}. "
-                "Verify that the MCP server is running and GEMINI_API_KEY in backend/.env is valid."
+                f"Unable to complete Genie AI request via MCP ({MCP_URL}): {type(exc).__name__}: {safe_exc}. "
+                f"Verify that the MCP server is running and GEMINI_API_KEY in {source_label} is valid."
             )
 
     latency_ms = (time.perf_counter() - start) * 1000.0

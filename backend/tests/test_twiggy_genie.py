@@ -399,3 +399,44 @@ def test_eval_token_endpoint_creates_fresh_user_with_token(client):
     )
     assert r2.status_code == 201
     assert r2.json()["user"]["id"] != body1["user"]["id"]
+
+
+def test_render_cloud_env_prefers_platform_gemini_key_and_selects_gemini(client, monkeypatch, tmp_path):
+    from app import config
+
+    fake_env = tmp_path / ".env"
+    fake_env.write_text("AI_PROVIDER=auto\nGEMINI_API_KEY=stale-file-key\n", encoding="utf-8")
+    monkeypatch.setattr(config, "BACKEND_ENV_PATH", fake_env)
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("GEMINI_API_KEY", "platform-render-test-key")
+    monkeypatch.setenv("AI_PROVIDER", "auto")
+
+    settings = config.load_backend_ai_settings()
+    assert settings["gemini_api_key"] == "platform-render-test-key"
+    assert settings["ai_provider"] == "gemini" or settings["ai_provider"] == "auto"
+
+    health = client.get("/health")
+    assert health.status_code == 200
+    ai = health.json()["ai"]
+    assert ai["configured"] is True
+    assert ai["provider"] == "gemini"
+    assert ai["gemini_key_present"] is True
+    assert ai["env_file"] == "backend environment variables"
+    # Never expose secret in /health response
+    assert "platform-render-test-key" not in health.text
+    assert "stale-file-key" not in health.text
+
+    # Cloud error message points to Render/platform env vars, not backend/.env
+    code, msg = config.classify_gemini_http_error(401, "UNAUTHENTICATED", "gemini-3.5-flash-lite")
+    assert code == "invalid_key"
+    assert "backend environment variables" in msg
+    assert "platform-render-test-key" not in msg
+
+    # Missing key on Render reports key_needed cleanly without crashing
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(config, "BACKEND_ENV_PATH", tmp_path / "missing.env")
+    missing_health = client.get("/health").json()["ai"]
+    assert missing_health["configured"] is False
+    assert missing_health["status"] == "key_needed"
+    assert missing_health["gemini_key_present"] is False
+    assert "backend environment variables" in missing_health["message"]

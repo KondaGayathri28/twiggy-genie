@@ -155,27 +155,39 @@ _KEY_CHECK_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
 _KEY_CHECK_TTL_SECONDS = 60.0
 
 
-def load_backend_ai_settings() -> Dict[str, str]:
-    """Read AI configuration from backend/.env locally; allow platform env vars in cloud hosting."""
-    values: Dict[str, Optional[str]] = (
-        dotenv_values(BACKEND_ENV_PATH) if BACKEND_ENV_PATH.exists() else {}
-    )
-    allow_env_fallback = bool(
+def _is_cloud_env() -> bool:
+    return bool(
         os.getenv("VERCEL") or os.getenv("RENDER") or os.getenv("ALLOW_ENV_AI_FALLBACK")
     )
 
+
+def _ai_source_label() -> str:
+    return "backend environment variables" if _is_cloud_env() else "backend/.env"
+
+
+def load_backend_ai_settings() -> Dict[str, str]:
+    """Read AI configuration from platform env vars in cloud hosting, or backend/.env locally."""
+    values: Dict[str, Optional[str]] = (
+        dotenv_values(BACKEND_ENV_PATH) if BACKEND_ENV_PATH.exists() else {}
+    )
+    in_cloud = _is_cloud_env()
+
     def _get(key: str, default: str = "") -> str:
-        val = values.get(key)
-        if val is not None and str(val).strip():
-            return str(val).strip()
-        if allow_env_fallback:
+        if in_cloud:
             env_val = os.getenv(key)
             if env_val is not None and env_val.strip():
                 return env_val.strip()
+        file_val = values.get(key)
+        if file_val is not None and str(file_val).strip():
+            return str(file_val).strip()
         return default
 
+    raw_provider = _get("AI_PROVIDER", "auto").strip().lower()
+    if raw_provider not in ("auto", "gemini", "openai"):
+        raw_provider = "auto"
+
     return {
-        "ai_provider": _get("AI_PROVIDER", "auto").lower(),
+        "ai_provider": raw_provider,
         "gemini_api_key": _get("GEMINI_API_KEY", ""),
         "gemini_model": _get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
         "openai_api_key": _get("OPENAI_API_KEY", ""),
@@ -204,7 +216,7 @@ def _base_status(settings: Dict[str, str]) -> Dict[str, Any]:
     has_gemini = bool(settings["gemini_api_key"])
     has_openai = bool(settings["openai_api_key"])
     configured = active_provider is not None
-    source_label = "backend environment variables" if _IS_CLOUD else "backend/.env"
+    source_label = _ai_source_label()
     return {
         "configured": configured,
         "key_valid": None,  # Populated by get_ai_status_live()
@@ -230,18 +242,19 @@ def get_ai_status() -> Dict[str, Any]:
 
 def classify_gemini_http_error(status_code: int, body_text: str, model: str) -> Tuple[str, str]:
     """Translate Gemini REST error responses into clear, secret-free user messages."""
+    source_label = _ai_source_label()
     low = (body_text or "").lower()
     if status_code in (400, 401, 403) and (
         "api_key" in low or "api key" in low or "permission" in low or "unauthenticated" in low or "invalid" in low or status_code in (401, 403)
     ):
         return (
             "invalid_key",
-            "Invalid GEMINI_API_KEY in backend/.env. Check the key in Google AI Studio and try again.",
+            f"Invalid GEMINI_API_KEY in {source_label}. Check the key in Google AI Studio and try again.",
         )
     if status_code == 404:
         return (
             "model_not_found",
-            f"Gemini model '{model}' was not found or is unavailable for this API key. Update GEMINI_MODEL in backend/.env.",
+            f"Gemini model '{model}' was not found or is unavailable for this API key. Update GEMINI_MODEL in {source_label}.",
         )
     if status_code == 429:
         return (
@@ -250,7 +263,7 @@ def classify_gemini_http_error(status_code: int, body_text: str, model: str) -> 
         )
     return (
         "api_error",
-        f"Gemini API returned HTTP {status_code}. Verify GEMINI_API_KEY and GEMINI_MODEL in backend/.env.",
+        f"Gemini API returned HTTP {status_code}. Verify GEMINI_API_KEY and GEMINI_MODEL in {source_label}.",
     )
 
 
@@ -260,11 +273,12 @@ def clear_ai_key_cache() -> None:
 
 async def validate_gemini_key(api_key: str, model: str) -> Dict[str, Any]:
     """Validate GEMINI_API_KEY with a lightweight metadata request (never exposes the key)."""
+    source_label = _ai_source_label()
     if not api_key:
         return {
             "key_valid": False,
             "status": "key_needed",
-            "message": "Add GEMINI_API_KEY to backend/.env to enable Genie AI.",
+            "message": f"Add GEMINI_API_KEY to {source_label} to enable Genie AI.",
         }
 
     digest = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:12]
