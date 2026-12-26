@@ -286,16 +286,27 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
 
 
 def _build_transport_security() -> Optional[TransportSecuritySettings]:
-    """Allow configured production hosts (Vercel/Render/Railway) while keeping localhost safe."""
+    """Allow configured production hosts (Render/Vercel/Railway) while keeping localhost safe."""
     raw_hosts = os.getenv("MCP_ALLOWED_HOSTS", "").strip()
     allowed_hosts: List[str] = [h.strip() for h in raw_hosts.split(",") if h.strip()]
-    for env_key in ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"):
-        val = os.getenv(env_key, "").strip().replace("https://", "").replace("http://", "").rstrip("/")
+    for env_key in (
+        "RENDER_EXTERNAL_HOSTNAME",
+        "RENDER_EXTERNAL_URL",
+        "VERCEL_PROJECT_PRODUCTION_URL",
+        "VERCEL_URL",
+    ):
+        val = (
+            os.getenv(env_key, "")
+            .strip()
+            .replace("https://", "")
+            .replace("http://", "")
+            .split("/", 1)[0]
+        )
         if val and val not in allowed_hosts:
             allowed_hosts.append(val)
 
     if allowed_hosts:
-        for local_host in ("127.0.0.1", "localhost"):
+        for local_host in ("127.0.0.1", "localhost", "127.0.0.1:*", "localhost:*"):
             if local_host not in allowed_hosts:
                 allowed_hosts.append(local_host)
         return TransportSecuritySettings(

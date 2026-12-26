@@ -1,10 +1,12 @@
-# Environments & secrets
+# Environment variables and secrets
 .env
-backend/.env
-**/.env
-**/.env.local
+.env.*
 !.env.example
+backend/.env
+backend/.env.*
 !backend/.env.example
+
+# Python
 .venv/
 __pycache__/
 *.pyc
@@ -12,12 +14,13 @@ __pycache__/
 .pytest_cache/
 
 # Node / Next.js
+node_modules/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
 frontend/next-env.d.ts
 
-# Runtime database & PID tracking
+# Runtime database and PID files
 data/*.db
 data/*.db-wal
 data/*.db-shm
@@ -26,3 +29,9 @@ data/run_pids.json
 # OS files
 .DS_Store
 Thumbs.db
+# Accidental local files
+/twiggy-genie/
+/ersDELLPicturesFavoritesDesktopIndia Open AI projtwiggy-genie
+# Accidental local files
+/twiggy-genie/
+/ersDELLPicturesFavoritesDesktopIndia Open AI projtwiggy-genie

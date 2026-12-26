@@ -168,7 +168,7 @@ export default function DashboardPage() {
             </p>
           )}
           <p className="text-xs text-gray-500">
-            MCP Endpoint: <code>{aiStatus?.mcp_endpoint || "http://127.0.0.1:8001/mcp"}</code>
+            MCP Endpoint: <code>{aiStatus?.mcp_endpoint || "Connecting..."}</code>
           </p>
         </div>
 

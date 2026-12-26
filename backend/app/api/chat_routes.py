@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.ai_agent import run_genie_chat
 from app.auth import get_current_token, get_current_user
-from app.config import MCP_URL, get_ai_status_live
+from app.config import PUBLIC_MCP_URL, get_ai_status_live
 from app.database import get_db
 from app.models import ChatMessage, ChatSession, User
 from app.schemas import ChatRequest, ChatResponse
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/chat", tags=["Genie AI Assistant"])
 @router.get("/status")
 async def ai_status():
     status = await get_ai_status_live()
-    status["mcp_endpoint"] = MCP_URL
+    status["mcp_endpoint"] = PUBLIC_MCP_URL
     return status
 
 

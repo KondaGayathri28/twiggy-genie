@@ -54,28 +54,82 @@ JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "1440"))
 
 BACKEND_HOST = os.getenv("BACKEND_HOST", "127.0.0.1")
-BACKEND_PORT = int(os.getenv("BACKEND_PORT", "8000"))
+BACKEND_PORT = int(os.getenv("PORT") or os.getenv("BACKEND_PORT", "8000"))
 
 MCP_HOST = os.getenv("MCP_HOST", "127.0.0.1")
 MCP_PORT = int(os.getenv("MCP_PORT", "8001"))
-MCP_URL = os.getenv("MCP_URL", f"http://127.0.0.1:{MCP_PORT}/mcp")
 
-CORS_ORIGINS = [
-    origin.strip().rstrip("/")
-    for origin in os.getenv(
-        "CORS_ORIGINS",
-        "http://localhost:3000,http://127.0.0.1:3000",
-    ).split(",")
-    if origin.strip()
-]
-for _vercel_host in (
+_IS_RENDER = bool(os.getenv("RENDER"))
+_IS_VERCEL = bool(os.getenv("VERCEL"))
+_IS_CLOUD = _IS_RENDER or _IS_VERCEL
+
+_explicit_mcp_url = os.getenv("MCP_URL", "").strip()
+_is_stale_local_mcp = _explicit_mcp_url in (
+    "http://127.0.0.1:8001/mcp",
+    "http://localhost:8001/mcp",
+)
+if _explicit_mcp_url and not (_IS_CLOUD and _is_stale_local_mcp):
+    MCP_URL = _explicit_mcp_url
+elif _IS_RENDER:
+    # Fast loopback to the mounted /mcp endpoint inside the same Render web service.
+    MCP_URL = f"http://127.0.0.1:{BACKEND_PORT}/mcp"
+else:
+    MCP_URL = f"http://127.0.0.1:{MCP_PORT}/mcp"
+
+# Public-facing MCP endpoint shown in /health and /api/chat/status.
+_render_ext_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+if _explicit_mcp_url and not (_IS_CLOUD and _is_stale_local_mcp):
+    PUBLIC_MCP_URL = _explicit_mcp_url
+elif _render_ext_url:
+    PUBLIC_MCP_URL = f"{_render_ext_url}/mcp"
+elif os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip():
+    PUBLIC_MCP_URL = f"https://{os.getenv('VERCEL_PROJECT_PRODUCTION_URL').strip().rstrip('/')}/mcp"
+else:
+    PUBLIC_MCP_URL = MCP_URL
+
+AUTO_SEED_DATASET = os.getenv("AUTO_SEED_DATASET", "true").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
+
+def _parse_origin_list(raw: str) -> list[str]:
+    origins: list[str] = []
+    for item in (raw or "").split(","):
+        cleaned = item.strip().rstrip("/")
+        # Never allow wildcard origins when allow_credentials=True.
+        if cleaned and cleaned != "*" and cleaned not in origins:
+            origins.append(cleaned)
+    return origins
+
+
+_DEFAULT_PROD_ORIGINS = (
+    "https://twiggy-genie-1-aal2.onrender.com,"
+    "https://twiggygenie-pied.vercel.app"
+)
+_DEFAULT_LOCAL_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
+
+CORS_ORIGINS: list[str] = []
+for _group in (
+    os.getenv("CORS_ORIGINS", ""),
+    _DEFAULT_PROD_ORIGINS if _IS_CLOUD else "",
+    os.getenv("FRONTEND_ORIGIN", ""),
+    os.getenv("LOCAL_CORS_ORIGINS", _DEFAULT_LOCAL_ORIGINS),
+):
+    for _o in _parse_origin_list(_group):
+        if _o not in CORS_ORIGINS:
+            CORS_ORIGINS.append(_o)
+
+for _platform_host in (
+    os.getenv("RENDER_EXTERNAL_URL", "").strip(),
     os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip(),
     os.getenv("VERCEL_URL", "").strip(),
 ):
-    if _vercel_host:
-        _origin = _vercel_host if _vercel_host.startswith("http") else f"https://{_vercel_host}"
+    if _platform_host:
+        _origin = _platform_host if _platform_host.startswith("http") else f"https://{_platform_host}"
         _origin = _origin.rstrip("/")
-        if _origin not in CORS_ORIGINS:
+        if _origin != "*" and _origin not in CORS_ORIGINS:
             CORS_ORIGINS.append(_origin)
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
@@ -150,6 +204,7 @@ def _base_status(settings: Dict[str, str]) -> Dict[str, Any]:
     has_gemini = bool(settings["gemini_api_key"])
     has_openai = bool(settings["openai_api_key"])
     configured = active_provider is not None
+    source_label = "backend environment variables" if _IS_CLOUD else "backend/.env"
     return {
         "configured": configured,
         "key_valid": None,  # Populated by get_ai_status_live()
@@ -157,11 +212,11 @@ def _base_status(settings: Dict[str, str]) -> Dict[str, Any]:
         "message": (
             f"{active_provider.upper()} configured ({active_model})."
             if configured
-            else "Add GEMINI_API_KEY to backend/.env to enable Genie AI."
+            else f"Add GEMINI_API_KEY to {source_label} to enable Genie AI."
         ),
         "provider": active_provider,
         "model": active_model,
-        "env_file": "backend/.env",
+        "env_file": source_label,
         "gemini_key_present": has_gemini,
         "openai_key_present": has_openai,
         "requested_provider": settings["ai_provider"],

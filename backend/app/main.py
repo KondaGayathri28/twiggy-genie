@@ -1,6 +1,7 @@
 """FastAPI entrypoint for Twiggy Genie backend."""
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -8,13 +9,26 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import auth_routes, chat_routes, commerce_routes, eval_routes
-from app.config import APP_NAME, APP_VERSION, CORS_ORIGINS, MCP_URL, get_ai_status
+from app.config import (
+    APP_NAME,
+    APP_VERSION,
+    AUTO_SEED_DATASET,
+    CORS_ORIGINS,
+    PUBLIC_MCP_URL,
+    get_ai_status,
+)
 from app.database import SessionLocal, init_db
 from app.models import Dish, Restaurant
 
-MOUNT_MCP_ON_FASTAPI = bool(
-    os.getenv("VERCEL") or os.getenv("MOUNT_MCP_ON_FASTAPI", "").strip() in ("1", "true", "True")
-)
+logger = logging.getLogger("twiggy_genie")
+
+_mount_flag = os.getenv("MOUNT_MCP_ON_FASTAPI", "").strip().lower()
+if _mount_flag in ("0", "false", "no"):
+    MOUNT_MCP_ON_FASTAPI = False
+elif _mount_flag in ("1", "true", "yes"):
+    MOUNT_MCP_ON_FASTAPI = True
+else:
+    MOUNT_MCP_ON_FASTAPI = bool(os.getenv("VERCEL") or os.getenv("RENDER"))
 
 _mcp_sub_app = None
 if MOUNT_MCP_ON_FASTAPI:
@@ -23,9 +37,22 @@ if MOUNT_MCP_ON_FASTAPI:
     _mcp_sub_app = create_mcp_app(include_init_db=False)
 
 
+def _ensure_dataset_seeded() -> None:
+    if not AUTO_SEED_DATASET:
+        return
+    try:
+        from app.scripts.import_dataset import import_dataset
+
+        result = import_dataset(force=False, write_report=False)
+        logger.info("Dataset seed status: %s", result)
+    except Exception as exc:
+        logger.warning("Auto-seed dataset skipped or failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # noqa: ARG001
     init_db()
+    _ensure_dataset_seeded()
     if _mcp_sub_app is not None:
         async with _mcp_sub_app.router.lifespan_context(_mcp_sub_app):
             yield
@@ -43,18 +70,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-CORS_ORIGINS = [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "https://twiggy-genie-1-aal2.onrender.com",
-]
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
 )
 
 # Register API routes
@@ -82,8 +103,9 @@ def health_check():
             "dishes": dishes,
             "imported": restaurants > 0 and dishes > 0,
         },
-        "mcp_endpoint": MCP_URL,
+        "mcp_endpoint": PUBLIC_MCP_URL,
         "mcp_mounted": _mcp_sub_app is not None,
+        "cors_origins": CORS_ORIGINS,
         "ai": get_ai_status(),
     }
 
@@ -94,11 +116,11 @@ def root():
         "app": APP_NAME,
         "docs": "/docs",
         "health": "/health",
-        "mcp_endpoint": MCP_URL,
+        "mcp_endpoint": PUBLIC_MCP_URL,
     }
 
 
-# On Vercel (or when MOUNT_MCP_ON_FASTAPI=1), mount stateless Streamable HTTP MCP at /mcp
+# On Render/Vercel (or when MOUNT_MCP_ON_FASTAPI=1), mount stateless Streamable HTTP MCP at /mcp
 # after FastAPI routes so /docs, /health, and /api/* continue to be handled by FastAPI.
 if _mcp_sub_app is not None:
     app.mount("/", _mcp_sub_app)
