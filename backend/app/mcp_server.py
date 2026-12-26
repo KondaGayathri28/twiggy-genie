@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import contextvars
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import uvicorn
 from mcp.server import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -283,19 +285,46 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             _current_user_id.reset(ctx_token)
 
 
-def create_app():
-    init_db()
+def _build_transport_security() -> Optional[TransportSecuritySettings]:
+    """Allow configured production hosts (Vercel/Render/Railway) while keeping localhost safe."""
+    raw_hosts = os.getenv("MCP_ALLOWED_HOSTS", "").strip()
+    allowed_hosts: List[str] = [h.strip() for h in raw_hosts.split(",") if h.strip()]
+    for env_key in ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"):
+        val = os.getenv(env_key, "").strip().replace("https://", "").replace("http://", "").rstrip("/")
+        if val and val not in allowed_hosts:
+            allowed_hosts.append(val)
+
+    if allowed_hosts:
+        for local_host in ("127.0.0.1", "localhost"):
+            if local_host not in allowed_hosts:
+                allowed_hosts.append(local_host)
+        return TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=allowed_hosts,
+            validate_origin=False,
+        )
+
+    if os.getenv("VERCEL") or os.getenv("RENDER") or MCP_HOST not in ("127.0.0.1", "localhost"):
+        return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+    return None
+
+
+def create_app(include_init_db: bool = True):
+    if include_init_db:
+        init_db()
     app = mcp.streamable_http_app(
         streamable_http_path="/mcp",
         stateless_http=True,
         json_response=True,
         host=MCP_HOST,
+        transport_security=_build_transport_security(),
     )
     app.add_middleware(BearerAuthMiddleware)
     return app
 
 
-app = create_app()
+app = create_app(include_init_db=not bool(os.getenv("VERCEL")))
 
 
 if __name__ == "__main__":

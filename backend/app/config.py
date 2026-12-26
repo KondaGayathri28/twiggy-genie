@@ -21,10 +21,30 @@ APP_NAME = "Twiggy Genie"
 APP_VERSION = "1.0.0"
 
 DATA_DIR = PROJECT_ROOT / "data"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+if not os.getenv("VERCEL"):
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+
+def _normalize_database_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    if url.startswith("postgres://"):
+        return "postgresql://" + url[len("postgres://") :]
+    return url
+
 
 DEFAULT_DB_PATH = (DATA_DIR / "twiggy_genie.db").resolve()
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{DEFAULT_DB_PATH.as_posix()}")
+_raw_db_url = os.getenv("DATABASE_URL", "").strip()
+if _raw_db_url:
+    DATABASE_URL = _normalize_database_url(_raw_db_url)
+elif os.getenv("VERCEL"):
+    # Read-only deployment filesystem on Vercel: fallback to ephemeral /tmp SQLite only if
+    # DATABASE_URL (PostgreSQL) is not configured.
+    DATABASE_URL = "sqlite:////tmp/twiggy_genie.db"
+else:
+    DATABASE_URL = f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
 
 JWT_SECRET_KEY = os.getenv(
     "JWT_SECRET_KEY",
@@ -41,15 +61,24 @@ MCP_PORT = int(os.getenv("MCP_PORT", "8001"))
 MCP_URL = os.getenv("MCP_URL", f"http://127.0.0.1:{MCP_PORT}/mcp")
 
 CORS_ORIGINS = [
-    origin.strip()
+    origin.strip().rstrip("/")
     for origin in os.getenv(
         "CORS_ORIGINS",
         "http://localhost:3000,http://127.0.0.1:3000",
     ).split(",")
     if origin.strip()
 ]
+for _vercel_host in (
+    os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip(),
+    os.getenv("VERCEL_URL", "").strip(),
+):
+    if _vercel_host:
+        _origin = _vercel_host if _vercel_host.startswith("http") else f"https://{_vercel_host}"
+        _origin = _origin.rstrip("/")
+        if _origin not in CORS_ORIGINS:
+            CORS_ORIGINS.append(_origin)
 
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 
 HIGH_VALUE_THRESHOLD = float(os.getenv("HIGH_VALUE_THRESHOLD", "2000"))
@@ -73,21 +102,30 @@ _KEY_CHECK_TTL_SECONDS = 60.0
 
 
 def load_backend_ai_settings() -> Dict[str, str]:
-    """Read AI configuration strictly from backend/.env only (never frontend or root .env)."""
+    """Read AI configuration from backend/.env locally; allow platform env vars in cloud hosting."""
     values: Dict[str, Optional[str]] = (
         dotenv_values(BACKEND_ENV_PATH) if BACKEND_ENV_PATH.exists() else {}
     )
-    provider = (values.get("AI_PROVIDER") or "auto").strip().lower()
-    gemini_key = (values.get("GEMINI_API_KEY") or "").strip()
-    gemini_model = (values.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
-    openai_key = (values.get("OPENAI_API_KEY") or "").strip()
-    openai_model = (values.get("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL).strip()
+    allow_env_fallback = bool(
+        os.getenv("VERCEL") or os.getenv("RENDER") or os.getenv("ALLOW_ENV_AI_FALLBACK")
+    )
+
+    def _get(key: str, default: str = "") -> str:
+        val = values.get(key)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+        if allow_env_fallback:
+            env_val = os.getenv(key)
+            if env_val is not None and env_val.strip():
+                return env_val.strip()
+        return default
+
     return {
-        "ai_provider": provider,
-        "gemini_api_key": gemini_key,
-        "gemini_model": gemini_model,
-        "openai_api_key": openai_key,
-        "openai_model": openai_model,
+        "ai_provider": _get("AI_PROVIDER", "auto").lower(),
+        "gemini_api_key": _get("GEMINI_API_KEY", ""),
+        "gemini_model": _get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
+        "openai_api_key": _get("OPENAI_API_KEY", ""),
+        "openai_model": _get("OPENAI_MODEL", DEFAULT_OPENAI_MODEL),
     }
 
 

@@ -1,6 +1,7 @@
 """FastAPI entrypoint for Twiggy Genie backend."""
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -11,11 +12,25 @@ from app.config import APP_NAME, APP_VERSION, CORS_ORIGINS, MCP_URL, get_ai_stat
 from app.database import SessionLocal, init_db
 from app.models import Dish, Restaurant
 
+MOUNT_MCP_ON_FASTAPI = bool(
+    os.getenv("VERCEL") or os.getenv("MOUNT_MCP_ON_FASTAPI", "").strip() in ("1", "true", "True")
+)
+
+_mcp_sub_app = None
+if MOUNT_MCP_ON_FASTAPI:
+    from app.mcp_server import create_app as create_mcp_app
+
+    _mcp_sub_app = create_mcp_app(include_init_db=False)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # noqa: ARG001
     init_db()
-    yield
+    if _mcp_sub_app is not None:
+        async with _mcp_sub_app.router.lifespan_context(_mcp_sub_app):
+            yield
+    else:
+        yield
 
 
 app = FastAPI(
@@ -42,6 +57,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Register API routes
 app.include_router(auth_routes.router)
 app.include_router(commerce_routes.router)
 app.include_router(chat_routes.router)
@@ -56,6 +72,7 @@ def health_check():
         dishes = db.query(Dish).count()
     finally:
         db.close()
+
     return {
         "status": "ok",
         "app": APP_NAME,
@@ -66,6 +83,7 @@ def health_check():
             "imported": restaurants > 0 and dishes > 0,
         },
         "mcp_endpoint": MCP_URL,
+        "mcp_mounted": _mcp_sub_app is not None,
         "ai": get_ai_status(),
     }
 
@@ -78,3 +96,9 @@ def root():
         "health": "/health",
         "mcp_endpoint": MCP_URL,
     }
+
+
+# On Vercel (or when MOUNT_MCP_ON_FASTAPI=1), mount stateless Streamable HTTP MCP at /mcp
+# after FastAPI routes so /docs, /health, and /api/* continue to be handled by FastAPI.
+if _mcp_sub_app is not None:
+    app.mount("/", _mcp_sub_app)
